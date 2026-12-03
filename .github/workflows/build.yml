@@ -1,0 +1,56 @@
+name: Bei mir fuer alle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZIP entpacken
+        run: unzip -o Bei_mir_fuer_alle.zip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Android App erstellen
+        working-directory: BeiMir_Android
+        run: gradle --no-daemon :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bei-mir-Android
+          path: BeiMir_Android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Downloads vorbereiten
+        run: cp BeiMir_Android/app/build/outputs/apk/debug/app-debug.apk iphone/Bei-mir-Android.apk
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: iphone
+
+      - uses: actions/deploy-pages@v4
