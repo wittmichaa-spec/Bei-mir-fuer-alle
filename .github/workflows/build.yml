@@ -24,6 +24,13 @@ jobs:
       - name: ZIP entpacken
         run: unzip -o Bei_mir_fuer_alle.zip
 
+      - name: Audio-Werkzeuge installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -41,6 +48,14 @@ jobs:
       - name: Android App erstellen
         working-directory: BeiMir_Android
         run: gradle --no-daemon :app:assembleDebug
+
+      - name: Audiodateien kontrollieren
+        run: |
+          for f in meditation-01.mp3 meditation-02.mp3 meditation-02-stereo.mp3 lake-waves.mp3; do
+            test -s "iphone/audio/$f"
+            test -s "BeiMir_Android/app/src/main/assets/audio/$f"
+            ffprobe -v error "iphone/audio/$f"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
