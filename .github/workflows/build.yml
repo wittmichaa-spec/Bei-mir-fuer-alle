@@ -1,88 +1,109 @@
-name: Bei mir fuer alle
-
+name: Bei mir - signierte Veroeffentlichung
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
   pages: write
   id-token: write
-
 concurrency:
   group: pages
-  cancel-in-progress: true
-
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: ZIP entpacken
-        run: unzip -o "Bei_mir_fuer_alle(2).zip"
-
-      - name: Audio-Werkzeuge installieren
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          ffmpeg -version
-          ffprobe -version
-
+      - name: Baupaket entpacken
+        run: unzip -o Bei_mir_fuer_alle.zip
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: android-actions/setup-android@v4
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-
-      - name: Android App erstellen
+      - name: Audio und SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Release signieren
         working-directory: BeiMir_Android
-        run: gradle --no-daemon :app:assembleDebug
-
-      - name: Audio und APK kontrollieren
+        env:
+          BM_KEYSTORE_B64: ${{ secrets.BM_KEYSTORE_B64 }}
+          BM_STORE_PASSWORD: ${{ secrets.BM_STORE_PASSWORD }}
+          BM_KEY_PASSWORD: ${{ secrets.BM_KEY_PASSWORD }}
+          BM_KEY_ALIAS: beimir
+          BM_CERT_SHA256: ${{ vars.BM_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          apk=BeiMir_Android/app/build/outputs/apk/debug/app-debug.apk
+          test -n "$BM_KEYSTORE_B64" && test -n "$BM_STORE_PASSWORD" && test -n "$BM_KEY_PASSWORD" && test -n "$BM_CERT_SHA256"
+          umask 077
+          export BM_KEYSTORE="$RUNNER_TEMP/beimir-release.p12"
+          trap 'rm -f "$BM_KEYSTORE"' EXIT
+          printf '%s' "$BM_KEYSTORE_B64" | base64 --decode > "$BM_KEYSTORE"
+          gradle --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "${cert,,}" = "${BM_CERT_SHA256,,}"
+      - name: Audio pruefen
+        run: |
+          set -euo pipefail
+          apk=BeiMir_Android/app/build/outputs/apk/release/app-release.apk
           for f in meditation-01.mp3 meditation-02.mp3 meditation-02-stereo.mp3 lake-waves.mp3; do
             test -s "iphone/audio/$f"
-            test -s "BeiMir_Android/app/src/main/assets/audio/$f"
             ffprobe -v error "iphone/audio/$f"
             unzip -p "$apk" "assets/audio/$f" | cmp - "iphone/audio/$f"
           done
           python3 -c 'import json; assert len(json.load(open("iphone/audio/manifest.json"))) == 4'
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Bei-mir-Android
-          path: BeiMir_Android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-      - name: Downloads vorbereiten
-        run: cp BeiMir_Android/app/build/outputs/apk/debug/app-debug.apk iphone/Bei-mir-Android.apk
-
+      - name: Versionsdatei und APK vorbereiten
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp BeiMir_Android/app/build/outputs/apk/release/app-release.apk dist/Bei-mir-Android.apk
+          python3 - <<'PY'
+          import json,re,pathlib
+          t=pathlib.Path('BeiMir_Android/app/build.gradle').read_text()
+          code=int(re.search(r'versionCode (\d+)',t).group(1))
+          version=re.search(r"versionName '([0-9.]+)(?:-neutral)?'",t).group(1)
+          data={'package':'de.beimir.neutral','version':version,'versionCode':code,'apk':'https://github.com/wittmichaa-spec/Bei-mir-fuer-alle/releases/latest/download/Bei-mir-Android.apk'}
+          pathlib.Path('iphone/version.json').write_text(json.dumps(data))
+          pathlib.Path('dist/tag').write_text('v'+version)
+          PY
+          cp dist/Bei-mir-Android.apk iphone/Bei-mir-Android.apk
       - uses: actions/configure-pages@v5
-
       - uses: actions/upload-pages-artifact@v4
         with:
           name: github-pages
           path: iphone
-
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bei-mir-Android-signiert
+          path: dist/Bei-mir-Android.apk
+          if-no-files-found: error
+      - name: Release veroeffentlichen (keine alten Releases ueberschreiben)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(cat dist/tag)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo 'Diese Versionsnummer existiert bereits. Neue Versionsnummer verwenden.' >&2
+            exit 1
+          fi
+          gh release create "$tag" dist/Bei-mir-Android.apk --target "$GITHUB_SHA" --title "Bei mir $tag" --notes 'Signierte Android-Version. Vor dem ersten Wechsel von einer Testsignatur bitte Daten sichern.' --latest
   deploy:
     needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
     steps:
-      - name: Webseite veroeffentlichen
-        uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages
